@@ -1,0 +1,55 @@
+[package]
+name = "lueur"
+version = "0.5.0"
+edition = "2024"
+rust-version = "1.95"
+description = "Un client Spotify natif, sombre et léger"
+license = "MIT"
+build = "build.rs"
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["glow", "wayland", "x11", "system_fonts", "clipboard", "accesskit"] }
+egui = { version = "0.38", default-features = false }
+librespot-core = { package = "spotify-player-librespot-core", version = "=0.8.1", default-features = false, features = ["native-tls"] }
+librespot-playback = { package = "spotify-player-librespot-playback", version = "=0.8.1", default-features = false, features = ["native-tls"] }
+librespot-metadata = { package = "spotify-player-librespot-metadata", version = "=0.8.1", default-features = false, features = ["native-tls"] }
+librespot-oauth = { version = "0.8", default-features = false, features = ["native-tls"] }
+librespot-protocol = { version = "0.8", default-features = false }
+rodio = { version = "0.21", default-features = false, features = ["playback"] }
+
+protobuf = "3.7"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util", "net"] }
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect"] }
+futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
+ureq = { version = "3", default-features = false, features = ["native-tls", "gzip", "json"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+serde_yaml_ng = "0.10"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+discord-rich-presence = "1"
+directories = "6"
+log = "0.4"
+open = "5"
+rand = "0.9"
+anyhow = "1"
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3", default-features = false, features = ["windows-native"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Threading", "Win32_Globalization", "Win32_Graphics_Dwm", "Win32_System_Variant", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Accessibility", "Win32_UI_WindowsAndMessaging"] }
+windows-registry = "0.101"
+raw-window-handle = "0.6"
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true
+panic = "unwind"
+
+[features]
+# Bibliothèque fictive, sans compte : `cargo run --features demo`
+demo = []

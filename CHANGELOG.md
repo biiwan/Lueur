@@ -1,0 +1,23 @@
+# Nouveautés
+
+## 0.5.0
+
+- Cinq styles et six animations pour les paroles, avec taille, alignement et côté de la pochette
+- Pochette du morceau dans un panneau à droite
+- Barre des playlists rétrécissable à la souris, jusqu'aux pochettes seules
+- Logo qui bat avec la musique
+- Fondu entre les morceaux
+- Page précédente et suivante avec les boutons latéraux de la souris
+
+## 0.4.7
+
+- Plein écran des paroles qui laisse la barre des tâches accessible
+- Taille de l'affichage réglable
+
+## 0.4.6
+
+- Fenêtre aux coins arrondis, avec ses propres boutons
+
+## 0.4.5
+
+- Cinq langues, au choix à l'installation
