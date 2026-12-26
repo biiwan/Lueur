@@ -9,6 +9,7 @@ mod config;
 mod demo;
 mod discord;
 mod engine;
+mod fader;
 mod install;
 mod link;
 mod logger;

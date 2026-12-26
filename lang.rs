@@ -155,6 +155,15 @@ const TABLE: &[(&str, [&str; 4])] = &[
             "Baja el sonido al final de una canción y lo sube al inicio de la siguiente.",
         ],
     ),
+    (
+        "La fin d'un morceau se mêle au début du suivant.",
+        [
+            "The end of a song blends into the start of the next.",
+            "Das Ende eines Titels geht in den Anfang des nächsten über.",
+            "La fine di un brano si fonde con l'inizio del successivo.",
+            "El final de una canción se mezcla con el inicio de la siguiente.",
+        ],
+    ),
     ("Aucun", ["None", "Keine", "Nessuna", "Ninguno"]),
     (
         "Taille de l'affichage",

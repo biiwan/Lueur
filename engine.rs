@@ -5,6 +5,7 @@ use crate::{
     audio::{DeviceSink, Output},
     config::{Config, EngineKind, Quality, cache_dir, secret},
     discord::{self, Presence},
+    fader::Fader,
     link, logger, lyrics,
     model::*,
     queue::Queue,
@@ -37,16 +38,33 @@ const SCOPES: &[&str] = &[
     "user-library-read",
     "user-read-private",
 ];
-/// La moitié du fondu ferme un morceau, l'autre ouvre le suivant : aucun des
-/// deux moteurs ne sait en jouer deux à la fois. Un titre très court y échappe.
-fn fade_gain(fade_s: u8, pos: u32, dur: u32, fade_in: bool) -> f32 {
-    let half = u32::from(fade_s) * 500;
-    if half == 0 || dur < half * 4 {
-        return 1.0;
+/// Durée des fondus courts, en millisecondes : on passe un morceau, on met en
+/// pause, on se déplace dans le titre.
+const SKIP_OUT: u32 = 650;
+const SKIP_IN: u32 = 1100;
+const PAUSE: u32 = 220;
+const SEEK: u32 = 110;
+
+/// Vrai quand la fin du morceau est assez proche pour baisser le son. La moitié du
+/// fondu ferme un morceau, l'autre ouvre le suivant : aucun des deux moteurs ne
+/// sait en jouer deux à la fois. Un titre très court y échappe.
+fn closing(half: u32, pos: u32, dur: u32) -> bool {
+    // Bien après la fin annoncée, c'est la durée qui était fausse.
+    half > 0 && dur >= half * 4 && pos + half >= dur && pos < dur + 1500
+}
+
+/// Ce qui attend que le son soit descendu.
+enum Due {
+    Play(TrackRef, u32),
+    Pause,
+    Seek(u32),
+}
+
+async fn until(at: Option<Instant>) {
+    match at {
+        Some(t) => tokio::time::sleep_until(t.into()).await,
+        None => std::future::pending().await,
     }
-    let left = dur.saturating_sub(pos) as f32 / half as f32;
-    let since = if fade_in { pos as f32 / half as f32 } else { 1.0 };
-    left.min(since).clamp(0.0, 1.0)
 }
 
 fn login_page() -> String {
@@ -80,6 +98,8 @@ enum Int {
     Installed(Result<(), String>),
     /// Fin du dernier morceau de la liste, avec Soloist.
     SolEnd(u64),
+    /// Niveau du fondu, quand il faut passer par le volume de Soloist.
+    SolFade(f32),
 }
 
 #[cfg(feature = "demo")]
@@ -150,7 +170,18 @@ struct Engine {
     /// Dernier volume demandé à Soloist, en pour cent.
     sol_volume: u8,
     /// Le morceau suit le précédent : il monte en fondu.
-    fade_in: bool,
+    /// Part du fondu dans ce volume : 1, sauf sans mélangeur de Windows.
+    sol_fade: f32,
+    /// Soloist fait lui-même le fondu enchaîné, tant qu'on n'a pas constaté l'inverse.
+    sol_blends: bool,
+    /// Où reprendre le morceau demandé à Soloist.
+    sol_from: u32,
+    fader: Fader,
+    due: Option<(Instant, Due)>,
+    /// Le son descend parce que le morceau finit.
+    closing: bool,
+    /// Durée de la montée qui attend les premières notes, et depuis quand.
+    opening: Option<(u32, Instant)>,
     link: Link,
     link_since: Instant,
     /// Mis à vrai pour arrêter la liaison en cours.
@@ -181,6 +212,10 @@ impl Engine {
         let (int_tx, int_rx) = unbounded_channel();
         let output = Output::new();
         output.set_volume(cfg.volume);
+        let tx = int_tx.clone();
+        let fader = Fader::new(output.clone(), move |v| {
+            let _ = tx.send(Int::SolFade(v));
+        });
         output.set_eq(cfg.eq_on.then_some(cfg.eq));
         let mut queue = Queue::default();
         queue.repeat = cfg.repeat;
@@ -223,7 +258,13 @@ impl Engine {
             sol_uri: String::new(),
             sol_queued: None,
             sol_volume: 0,
-            fade_in: false,
+            sol_fade: 1.0,
+            sol_blends: true,
+            sol_from: 0,
+            fader,
+            due: None,
+            closing: false,
+            opening: None,
             link: Link::Idle,
             link_since: Instant::now(),
             link_stop: Default::default(),
@@ -263,10 +304,18 @@ impl Engine {
                 () = logger::key_denied() => self.key_denied(),
                 i = next(&mut self.int_rx) => self.internal(i),
                 _ = tick.tick() => self.tick(),
-                _ = fade.tick(), if self.cfg.fade_s > 0 && self.status == Status::Playing => self.apply_volume(),
+                () = until(self.due.as_ref().map(|d| d.0)) => self.run_due(),
+                _ = fade.tick(), if self.status == Status::Playing => self.watch_fade(),
             }
         }
         self.output.set_paused(true);
+        if let Some(s) = &self.sol {
+            s.pause();
+        }
+        // Windows retient le niveau de Soloist : on le lui rend avant de partir.
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        self.fader.go(1.0, 0, 0);
+        tokio::time::sleep(Duration::from_millis(40)).await;
         self.cfg.save();
         let _ = self.discord.send(None);
     }
@@ -516,16 +565,94 @@ impl Engine {
         self.pos.0 + extra
     }
 
-    /// Volume réglé, baissé par le fondu aux abords d'un changement de morceau.
     fn apply_volume(&mut self) {
-        let dur = self.queue.current().map_or(0, |t| t.duration_ms);
-        let v = self.cfg.volume * fade_gain(self.cfg.fade_s, self.position(), dur, self.fade_in);
-        self.output.set_volume(v);
+        self.output.set_volume(self.cfg.volume);
+        let v = percent(self.cfg.volume * self.sol_fade);
         if let Some(s) = &self.sol
-            && self.sol_volume != percent(v)
+            && self.sol_volume != v
         {
-            self.sol_volume = percent(v);
-            s.volume(self.sol_volume);
+            self.sol_volume = v;
+            s.volume(v);
+        }
+    }
+
+    // ---- Fondus ---------------------------------------------------------
+
+    /// Moitié du fondu réglé, en millisecondes ; zéro si Soloist mêle les morceaux.
+    fn half(&self) -> u32 {
+        if self.use_soloist() && self.sol_blends { 0 } else { u32::from(self.cfg.fade_s) * 500 }
+    }
+
+    fn fade_ms(&self) -> u32 {
+        u32::from(self.cfg.fade_s) * 1000
+    }
+
+    /// Baisse le son, puis fait `what`. Si le son descend déjà, l'heure ne change pas.
+    fn after_fade(&mut self, ms: u32, what: Due) {
+        let at = match self.due.take() {
+            Some((at, _)) => at,
+            None => {
+                self.fader.go(0.0, 0, ms);
+                // Le temps que le dernier son traverse la carte.
+                Instant::now() + Duration::from_millis(u64::from(ms) + 40)
+            }
+        };
+        self.closing = false;
+        self.opening = None;
+        self.due = Some((at, what));
+    }
+
+    fn run_due(&mut self) {
+        match self.due.take() {
+            Some((_, Due::Play(t, at_ms))) => self.start(t, false, at_ms),
+            Some((_, Due::Pause)) => {
+                if let Some(s) = &self.sol {
+                    s.pause();
+                }
+            }
+            Some((_, Due::Seek(ms))) => {
+                self.seek_now(ms);
+                self.fader.go(1.0, 60, 2 * SEEK);
+            }
+            None => {}
+        }
+    }
+
+    /// Les premières notes sont là : le son monte. `wait` : retard de la carte son.
+    fn audible(&mut self, wait: u32) {
+        if let Some((ms, _)) = self.opening.take() {
+            self.fader.go(1.0, wait, ms);
+        } else if !self.closing && self.fader.target() < 1.0 {
+            // Reprise demandée depuis une autre appli.
+            self.fader.go(1.0, 0, PAUSE);
+        }
+    }
+
+    fn watch_fade(&mut self) {
+        if self.due.is_some() {
+            return;
+        }
+        if let Some((_, since)) = self.opening {
+            if since.elapsed() > Duration::from_millis(900) {
+                self.audible(0);
+            }
+            return;
+        }
+        let (pos, dur) = (self.position(), self.queue.current().map_or(0, |t| t.duration_ms));
+        let near = closing(self.half(), pos, dur);
+        if near && !self.closing {
+            self.closing = true;
+            self.fader.go(0.0, 0, dur.saturating_sub(pos + 100));
+        } else if !near && self.closing {
+            self.closing = false;
+            self.fader.go(1.0, 0, PAUSE);
+        }
+    }
+
+    /// Un morceau en suit un autre tout seul. Sans fondu réglé, on n'y touche pas.
+    fn follow(&mut self) {
+        if std::mem::take(&mut self.closing) {
+            self.opening = Some((self.half(), Instant::now()));
         }
     }
 
@@ -539,15 +666,20 @@ impl Engine {
             s.pause();
             self.sol_hush = Some(Instant::now());
         }
+        (self.due, self.opening, self.closing) = (None, None, false);
+        // Une fois le silence fait, le volume redevient normal.
+        self.fader.go(1.0, 700, 0);
         self.set_status(Status::Stopped, 0);
     }
 
     /// Joue un morceau. `keep` : enchaînement naturel, on laisse finir le tampon.
+    /// Sinon, ce qui joue s'efface d'abord en douceur.
     fn play(&mut self, t: Option<TrackRef>, keep: bool, at_ms: u32) {
         self.load_id += 1;
-        self.fade_in = keep;
         let Some(t) = t else {
             if keep {
+                (self.opening, self.closing) = (None, false);
+                self.fader.go(1.0, 700, 0);
                 self.set_status(Status::Stopped, 0);
             } else {
                 self.stop_audio();
@@ -555,6 +687,23 @@ impl Engine {
             self.publish();
             return;
         };
+        if !keep && (self.due.is_some() || self.status == Status::Playing) {
+            self.after_fade(SKIP_OUT, Due::Play(t, at_ms));
+            self.set_status(Status::Loading, at_ms);
+            self.publish();
+            return;
+        }
+        self.start(t, keep, at_ms);
+    }
+
+    fn start(&mut self, t: TrackRef, keep: bool, at_ms: u32) {
+        if keep {
+            self.follow();
+        } else {
+            self.closing = false;
+            self.fader.go(0.0, 0, 0);
+            self.opening = Some((SKIP_IN, Instant::now()));
+        }
         if self.use_soloist() {
             if self.sol_ready
                 && let Some(s) = &self.sol
@@ -563,14 +712,15 @@ impl Engine {
                     s.activate();
                 }
                 s.play(&t.uri);
+                self.sol_from = at_ms;
                 self.sol_hush = None;
                 self.sol_awaiting = Some(Instant::now());
                 self.sol_queued = None;
-                self.set_status(Status::Loading, 0);
+                self.set_status(Status::Loading, at_ms);
             } else {
                 self.set_status(Status::Stopped, 0);
                 // Le morceau reste choisi : il partira dès que Soloist sera prêt.
-                self.sol_wanted = true;
+                (self.sol_wanted, self.sol_from) = (true, at_ms);
                 self.ui.send(Ev::KeyDenied);
                 // Il ne manque que la liaison : autant la faire tout de suite.
                 if self.sol.is_some()
@@ -613,11 +763,12 @@ impl Engine {
     fn toggle(&mut self) {
         match self.status {
             Status::Playing => {
+                if let Some((_, Due::Seek(ms))) = self.due {
+                    self.seek_now(ms);
+                }
                 let pos = self.position();
                 if self.use_soloist() {
-                    if let Some(s) = &self.sol {
-                        s.pause();
-                    }
+                    self.after_fade(PAUSE, Due::Pause);
                 } else {
                     self.output.set_paused(true);
                     if let Some(p) = &self.player {
@@ -629,7 +780,12 @@ impl Engine {
             }
             Status::Paused => {
                 if self.use_soloist() {
-                    if let Some(s) = &self.sol {
+                    if let Some((_, Due::Pause)) = self.due.take() {
+                        // Pas encore en pause : il suffit de remonter le son.
+                        self.fader.go(1.0, 0, PAUSE);
+                    } else if let Some(s) = &self.sol {
+                        self.fader.go(0.0, 0, 0);
+                        self.opening = Some((2 * PAUSE, Instant::now()));
                         s.resume();
                     }
                 } else {
@@ -655,6 +811,16 @@ impl Engine {
         if !matches!(self.status, Status::Playing | Status::Paused) {
             return;
         }
+        if self.status == Status::Playing && self.opening.is_none() {
+            self.after_fade(SEEK, Due::Seek(ms));
+            self.pos = (ms, Instant::now());
+            self.publish();
+        } else {
+            self.seek_now(ms);
+        }
+    }
+
+    fn seek_now(&mut self, ms: u32) {
         if self.use_soloist() {
             if let Some(s) = &self.sol {
                 s.seek(ms);
@@ -664,8 +830,6 @@ impl Engine {
             p.seek(ms);
         }
         self.pos = (ms, Instant::now());
-        self.fade_in = false;
-        self.apply_volume();
         self.publish();
     }
 
@@ -674,7 +838,7 @@ impl Engine {
             self.pending = self.pending.saturating_sub(1);
             return;
         }
-        if self.pending > 0 || self.use_soloist() {
+        if self.pending > 0 || self.use_soloist() || self.due.is_some() {
             return;
         }
         match e {
@@ -683,6 +847,7 @@ impl Engine {
                 self.retried = false;
                 let lag = self.output.latency_ms();
                 self.set_status(Status::Playing, position_ms.saturating_sub(lag));
+                self.audible(lag.saturating_sub(position_ms));
                 self.publish();
             }
             PlayerEvent::PositionCorrection { position_ms, .. } | PlayerEvent::Seeked { position_ms, .. } => {
@@ -718,7 +883,7 @@ impl Engine {
     fn key_denied(&mut self) {
         let fresh = logger::take_key_denied();
         // Pendant la lecture, ce refus concerne le morceau préchargé.
-        if !fresh || self.use_soloist() || self.status != Status::Loading {
+        if !fresh || self.use_soloist() || self.due.is_some() || self.status != Status::Loading {
             return;
         }
         self.load_id += 1;
@@ -780,10 +945,22 @@ impl Engine {
         }
         self.sol_state(SoloistState::Starting);
         let (tx, rx) = unbounded_channel();
-        self.sol_volume = percent(self.cfg.volume);
-        self.sol = Some(Soloist::start(exe, self.sol_volume, self.cfg.normalisation, tx));
+        self.sol_volume = percent(self.cfg.volume * self.sol_fade);
+        self.sol = Some(Soloist::start(exe, self.sol_volume, self.cfg.normalisation, self.cfg.fade_s, tx));
         self.sol_rx = Some(rx);
         self.sol_since = Instant::now();
+    }
+
+    /// Certains réglages ne sont lus qu'au démarrage. Le morceau reprend où il en était.
+    fn restart_soloist(&mut self) {
+        let was = matches!(self.status, Status::Playing | Status::Loading);
+        let pos = self.position();
+        self.stop_audio();
+        self.start_soloist();
+        if was {
+            (self.sol_wanted, self.sol_from) = (true, pos);
+        }
+        self.publish();
     }
 
     fn install_soloist(&mut self) {
@@ -846,6 +1023,8 @@ impl Engine {
         self.sol_awaiting = None;
         self.sol_uri.clear();
         self.sol_queued = None;
+        (self.due, self.opening, self.closing) = (None, None, false);
+        self.fader.go(1.0, 700, 0);
     }
 
     fn soloist_event(&mut self, e: SolEv) {
@@ -865,7 +1044,8 @@ impl Engine {
                     // Le morceau qui attendait la fin de la configuration part tout seul.
                     if !was && std::mem::take(&mut self.sol_wanted) && self.status == Status::Stopped {
                         let t = self.queue.current().cloned();
-                        self.play(t, false, 0);
+                        let from = std::mem::take(&mut self.sol_from);
+                        self.play(t, false, from);
                     }
                 } else if was || !self.cfg.soloist_paired {
                     self.sol_state(SoloistState::NeedsPairing);
@@ -926,6 +1106,9 @@ impl Engine {
             }
             // Rien demandé : lecture lancée depuis une autre application.
             _ if self.queue.current().is_none() => {}
+            // Le son descend : ces nouvelles concernent encore ce qu'on quitte.
+            SolEv::Track(uri) if self.due.is_some() => self.sol_uri = uri,
+            SolEv::Status(_) | SolEv::Position { .. } if self.due.is_some() => {}
             SolEv::Track(uri) => self.soloist_track(uri),
             // À l'arrêt, ce que joue Soloist ne vient pas de nous.
             SolEv::Status(s) if self.status == Status::Stopped => {
@@ -941,7 +1124,10 @@ impl Engine {
             SolEv::Status(s) => {
                 let pos = self.position();
                 match s.as_str() {
-                    "playing" if self.sol_awaiting.is_none() => self.set_status(Status::Playing, pos),
+                    "playing" if self.sol_awaiting.is_none() => {
+                        self.set_status(Status::Playing, pos);
+                        self.audible(0);
+                    }
                     "paused" if self.sol_awaiting.is_none() => self.set_status(Status::Paused, pos),
                     "idle" if self.sol_awaiting.is_none() && self.status == Status::Playing => {
                         let n = self.queue.next(true);
@@ -956,6 +1142,7 @@ impl Engine {
                     self.pos = (ms, Instant::now());
                     if speed > 0.0 {
                         self.status = Status::Playing;
+                        self.audible(0);
                     }
                     self.publish();
                 }
@@ -973,7 +1160,16 @@ impl Engine {
             }
             self.sol_awaiting = None;
             self.sol_uri = uri;
-            self.set_status(Status::Playing, 0);
+            let from = std::mem::take(&mut self.sol_from);
+            if from > 0
+                && let Some(s) = &self.sol
+            {
+                s.seek(from);
+            }
+            self.set_status(Status::Playing, from);
+            if let Some((_, since)) = &mut self.opening {
+                *since = Instant::now();
+            }
             self.publish();
             return;
         }
@@ -981,11 +1177,13 @@ impl Engine {
             return;
         }
         let left = self.queue.current().map_or(0, |t| t.duration_ms.saturating_sub(self.position()));
-        if self.status != Status::Playing || left > 12_000 {
+        if self.status != Status::Playing || left > 6_000 + self.fade_ms().max(6_000) {
             self.sol_uri = uri;
             // Au tout début, c'est le même morceau signalé sous une autre édition ;
             // plus loin, il a été changé depuis un autre appareil : on laisse la main.
             if self.position() > 4000 {
+                (self.opening, self.closing) = (None, false);
+                self.fader.go(1.0, 0, PAUSE);
                 self.set_status(Status::Stopped, 0);
                 self.publish();
                 self.ui.send(Ev::Notice(t!("La lecture est pilotée depuis un autre appareil.").into()));
@@ -998,7 +1196,13 @@ impl Engine {
             Some(t) if self.sol_queued.as_ref() == Some(&t.uri) => {
                 self.sol_queued = None;
                 self.sol_uri = uri;
-                self.fade_in = true;
+                if self.cfg.fade_s > 0 && self.sol_blends {
+                    // Mêlés, le suivant arrive bien avant la fin. Sinon, Lueur s'en charge.
+                    self.sol_blends = left >= self.fade_ms() / 2;
+                    let how = if self.sol_blends { "mêlés par Soloist" } else { "sans fondu de Soloist" };
+                    log::info!("morceaux enchaînés à {left} ms de la fin, {how}");
+                }
+                self.follow();
                 self.set_status(Status::Playing, 0);
                 self.publish();
             }
@@ -1036,7 +1240,7 @@ impl Engine {
                     let _ = tx.send(Int::SolEnd(id));
                 });
             }
-            if left < 8000
+            if left < 8000 + self.fade_ms()
                 && let (Some(s), Some(t)) = (&self.sol, self.queue.peek())
             {
                 s.queue(&t.uri);
@@ -1085,6 +1289,10 @@ impl Engine {
                 self.play(t, false, 0);
             }
             Int::Retry(_) => {}
+            Int::SolFade(v) => {
+                self.sol_fade = v;
+                self.apply_volume();
+            }
             Int::SolEnd(id) => {
                 let left = self.queue.current().map_or(0, |t| t.duration_ms.saturating_sub(self.position()));
                 // Rien si on a changé de morceau, avancé, ou ajouté une suite entre-temps.
@@ -1244,24 +1452,21 @@ impl Engine {
                 }
             }
             self.publish();
+        } else if self.use_soloist() {
+            if old.normalisation != self.cfg.normalisation || old.fade_s != self.cfg.fade_s {
+                self.sol_blends = true;
+                self.restart_soloist();
+            }
         } else if old.quality != self.cfg.quality || old.normalisation != self.cfg.normalisation {
-            if self.use_soloist() {
-                if old.normalisation != self.cfg.normalisation {
-                    self.stop_audio();
-                    self.start_soloist();
-                    self.publish();
-                }
+            let (was, pos) = (self.status, self.position());
+            self.output.flush();
+            self.make_player();
+            if matches!(was, Status::Playing | Status::Loading) {
+                let t = self.queue.current().cloned();
+                self.play(t, false, pos);
             } else {
-                let (was, pos) = (self.status, self.position());
-                self.output.flush();
-                self.make_player();
-                if matches!(was, Status::Playing | Status::Loading) {
-                    let t = self.queue.current().cloned();
-                    self.play(t, false, pos);
-                } else {
-                    self.set_status(Status::Stopped, 0);
-                    self.publish();
-                }
+                self.set_status(Status::Stopped, 0);
+                self.publish();
             }
         }
         if (old.discord_on, &old.discord_app_id) != (self.cfg.discord_on, &self.cfg.discord_app_id) {
@@ -1319,14 +1524,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_fade_opens_and_closes_songs() {
-        let g = |pos, fade_in| fade_gain(6, pos, 200_000, fade_in);
-        assert_eq!((g(0, true), g(1500, true), g(3000, true)), (0.0, 0.5, 1.0));
-        // Un titre lancé à la main démarre à plein volume.
-        assert_eq!(g(0, false), 1.0);
-        assert_eq!((g(100_000, true), g(198_500, true), g(200_000, true)), (1.0, 0.5, 0.0));
-        assert_eq!(fade_gain(0, 0, 200_000, true), 1.0);
-        assert_eq!(fade_gain(12, 0, 20_000, true), 1.0);
+    fn songs_close_only_near_their_end() {
+        let c = |pos| closing(3000, pos, 200_000);
+        assert_eq!((c(0), c(196_900), c(197_000), c(200_100)), (false, false, true, true));
+        // Durée annoncée trop courte : le son revient.
+        assert!(!c(202_000));
+        assert!(!closing(0, 199_999, 200_000) && !closing(6000, 19_000, 20_000));
+    }
+
+    /// À écouter ou à enregistrer : morceau passé, déplacement, puis fin naturelle.
+    #[test]
+    #[ignore = "demande une sortie audio et LUEUR_TEST_DIR"]
+    fn changes_are_soft() {
+        let track = |name: &str| {
+            let uri = format!("spotify:local:A:B:{name}:4");
+            Arc::new(Track { uri, name: name.into(), duration_ms: 4000, ..Default::default() })
+        };
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let (cmd, cmds) = unbounded_channel();
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let cfg = Config { volume: 1.0, normalisation: false, fade_s: 2, ..Default::default() };
+            let mut e = Engine::new(cfg, Out { tx, ctx: egui::Context::default() });
+            e.session = Some(Session::new(SessionConfig::default(), None));
+            e.make_player();
+            let wait = |ms| tokio::time::sleep(Duration::from_millis(ms));
+            let script = async {
+                let tracks = vec![track("T1"), track("T2"), track("T3")];
+                cmd.send(Cmd::Play { tracks, index: Some(0), source: "test".into() }).unwrap();
+                wait(2000).await;
+                cmd.send(Cmd::Next).unwrap();
+                wait(1500).await;
+                cmd.send(Cmd::Seek(200)).unwrap();
+                wait(9000).await;
+                cmd.send(Cmd::Quit).unwrap();
+            };
+            tokio::join!(e.run(cmds), script);
+        });
+        rt.shutdown_timeout(Duration::from_millis(300));
     }
 
     /// Chaîne complète, sans compte : vrai lecteur, vraie sortie audio, fichiers
@@ -1481,13 +1716,20 @@ mod tests {
             at += i.unwrap_or_else(|| panic!("manque {want}"));
         }
         assert_eq!(seen.last().unwrap(), "b Stopped");
-        // Le fondu ferme le premier morceau et ouvre le second.
+        // Le premier essai de lecture se faisait encore sans clé ni fondu réglé.
+        assert!(got.contains("fondu 1000"), "Soloist n'a pas reçu le réglage du fondu");
+        // Le volume descend et remonte autour de la pause.
         let volumes: Vec<u8> =
             got.lines().filter_map(|l| l.strip_prefix("set_volume ")?.trim().parse().ok()).collect();
         let low = volumes.iter().position(|v| *v < 15).expect("volume jamais baissé");
         assert!(volumes[low..].contains(&70), "volume jamais remonté : {volumes:?}");
         assert_eq!(seen.iter().filter(|s| *s == "REFUS").count(), 1);
-        let first: Vec<_> = got.lines().take(2).map(|l| l.split(' ').next().unwrap()).collect();
+        let first: Vec<_> = got
+            .lines()
+            .filter_map(|l| l.split(' ').next())
+            .filter(|c| !["set_volume", "fondu"].contains(c))
+            .take(2)
+            .collect();
         assert_eq!(first, ["activate", "play"]);
     }
 }

@@ -47,7 +47,7 @@ pub fn windows() -> Vec<Window> {
     all.into_iter().filter_map(info).collect()
 }
 
-fn exe_name(pid: u32) -> Option<String> {
+pub fn exe_name(pid: u32) -> Option<String> {
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut buf = [0u16; 1024];

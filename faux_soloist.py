@@ -23,6 +23,12 @@ if open(key).read() == "spak_perimee":
 log = open(os.path.join(data, "recu.txt"), "a")
 LENGTH = 3000
 paired = os.path.join(data, "associe")
+try:
+    prefs = dict(l.strip().split("=", 1) for l in open(os.path.join(data, "settings", "prefs")))
+except OSError:
+    prefs = {}
+fade = int(prefs.get("audio.crossfade.time_v2", 0)) if prefs.get("audio.crossfade_v2") == "true" else 0
+print("fondu", fade, file=log, flush=True)
 
 
 async def main():
@@ -54,7 +60,8 @@ async def main():
     async def clock():
         while True:
             await asyncio.sleep(0.05)
-            if st["playing"] and pos() >= LENGTH:
+            # Le fondu enchaîné ne vaut que pour la file d'attente.
+            if st["playing"] and pos() >= LENGTH - (fade if st["queue"] else 0):
                 if st["queue"]:
                     await start(st["queue"].pop(0))
                 else:

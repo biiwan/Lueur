@@ -34,7 +34,8 @@ programme n'est pas signé : Windows peut afficher un avertissement au premier l
   alignement et côté de la pochette au choix
 - Pochette du morceau dans un panneau à droite ; barre des playlists qu'on rétrécit à la souris jusqu'aux
   pochettes seules
-- Fondu entre les morceaux : le son baisse à la fin de l'un et remonte au début du suivant, sans les superposer
+- Changements en douceur quand on passe un morceau, met en pause ou se déplace ; fondu réglable entre les
+  morceaux qui s'enchaînent, en les mêlant avec Soloist
 - Logo qui bat avec la musique, d'après le son du PC ; rien n'est enregistré ni envoyé
 - Taille de l'affichage réglable, de 80 à 130 % (Ctrl + et Ctrl -)
 - Statut Discord
@@ -100,7 +101,7 @@ L'exécutable est dans `target\release\lueur.exe`. Renommé `Lueur-Setup.exe`, i
 copie dans `%LOCALAPPDATA%\Programs\Lueur`, sans droits d'administrateur. Sous Linux, il faut aussi les paquets
 de développement d'ALSA et d'OpenSSL.
 
-Sur GitHub, chaque envoi lance les tests et la compilation. Un tag `v0.5.1` crée en plus la version à
+Sur GitHub, chaque envoi lance les tests et la compilation. Un tag `v0.5.3` crée en plus la version à
 télécharger.
 
     cargo test                       # tests unitaires
@@ -126,6 +127,7 @@ Le parcours Soloist se teste sans compte grâce à `tests/faux_soloist.py` (Pyth
 | `link.rs` | choix de « Lueur » dans l'appli Spotify du PC |
 | `art.rs`, `spicetify.rs` | pochettes et leurs couleurs ; thèmes |
 | `media.rs` | touches multimédia et panneau de volume de Windows |
+| `fader.rs` | fondus, dans la sortie de Lueur ou le mélangeur de Windows |
 | `pulse.rs` | écoute de la sortie son pour le logo |
 | `queue.rs`, `lyrics.rs`, `discord.rs`, `config.rs` | ce que leur nom indique |
 | `lang.rs` | traductions ; un test vérifie qu'aucun texte n'est oublié |

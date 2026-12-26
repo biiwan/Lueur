@@ -29,4 +29,10 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create $env:GITHUB_REF_NAME Lueur-Setup.zip --title "Lueur $env:GITHUB_REF_NAME" --generate-notes
+        run: |
+          # Une version déjà créée à la main sur le site est laissée telle quelle.
+          gh release view $env:GITHUB_REF_NAME *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $env:GITHUB_REF_NAME Lueur-Setup.zip --title "Lueur $env:GITHUB_REF_NAME" --generate-notes
+          }
+          exit $LASTEXITCODE

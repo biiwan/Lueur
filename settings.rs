@@ -130,7 +130,11 @@ impl App {
                 dirty |= choice(ui, &mut self.cfg.quality, &options);
             });
         }
-        let note = t!("Baisse le son à la fin d'un morceau et le remonte au début du suivant.");
+        let note = if self.cfg.engine == EngineKind::Soloist {
+            t!("La fin d'un morceau se mêle au début du suivant.")
+        } else {
+            t!("Baisse le son à la fin d'un morceau et le remonte au début du suivant.")
+        };
         line(ui, t!("Fondu entre les morceaux"), note, 300.0, |ui| {
             let names = [t!("Aucun").to_string(), "2 s".into(), "4 s".into(), "6 s".into(), "10 s".into()];
             let options: Vec<_> =

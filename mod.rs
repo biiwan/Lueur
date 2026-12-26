@@ -703,6 +703,12 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.send(Cmd::Quit);
+        // Le moteur coupe Soloist et lui rend son volume : un court instant suffit.
+        let start = Instant::now();
+        while !self.cmd.is_closed() && start.elapsed() < Duration::from_millis(800) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(80));
     }
 }
 

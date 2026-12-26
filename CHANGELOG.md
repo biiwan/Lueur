@@ -1,5 +1,15 @@
 # Nouveautés
 
+## 0.5.3
+
+- Vrai fondu enchaîné de Spotify avec Soloist : les deux morceaux se mêlent
+- Passer un morceau est plus doux, et ne repart plus d'un coup à plein volume
+
+## 0.5.2
+
+- Le son s'efface et remonte en douceur quand on passe un morceau, met en pause ou se déplace
+- Fondu entre les morceaux refait : il est continu et passe par le mélangeur de Windows
+
 ## 0.5.1
 
 - Touches multimédia du clavier : lecture, suivant et précédent, même fenêtre réduite

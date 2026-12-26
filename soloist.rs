@@ -115,6 +115,40 @@ pub fn locate(chosen: Option<&Path>) -> Option<PathBuf> {
     chosen.map(Path::to_path_buf).into_iter().chain(near).chain(ours).find(|p| p.is_file())
 }
 
+/// Le fondu enchaîné de Spotify n'a ni option ni commande : Soloist le lit, au
+/// démarrage, dans les mêmes préférences que l'appli de bureau. Celles du compte
+/// passent avant les générales, on écrit donc dans les deux.
+fn write_fade(settings: &Path, fade_s: u8) {
+    let users = std::fs::read_dir(settings.join("Users")).into_iter().flatten().flatten();
+    let files = users.map(|d| d.path().join("prefs")).chain([settings.join("prefs")]);
+    for f in files {
+        let old = std::fs::read_to_string(&f).unwrap_or_default();
+        let new = with_fade(&old, fade_s);
+        if new == old {
+            continue;
+        }
+        let part = f.with_extension("part");
+        let done = f.parent().map_or(Ok(()), std::fs::create_dir_all);
+        let done = done.and_then(|()| std::fs::write(&part, new)).and_then(|()| std::fs::rename(&part, &f));
+        if let Err(e) = done {
+            log::warn!("réglage du fondu de Soloist : {e}");
+        }
+    }
+}
+
+/// Le repère `migrated` est retiré pour que Soloist relise le réglage.
+fn with_fade(old: &str, fade_s: u8) -> String {
+    let ours = ["audio.crossfade_v2", "audio.crossfade.time_v2", "audio.crossfade_migrated_to_ps"];
+    let kept = old.lines().filter(|l| !ours.contains(&l.split('=').next().unwrap_or_default()));
+    let mut new: String = kept.flat_map(|l| [l, "\n"]).collect();
+    if fade_s > 0 {
+        new += &format!("audio.crossfade_v2=true\naudio.crossfade.time_v2={}\n", u32::from(fade_s) * 1000);
+    } else {
+        new += "audio.crossfade_v2=false\n";
+    }
+    new
+}
+
 fn command(exe: &Path) -> Command {
     let mut c = Command::new(exe);
     c.kill_on_drop(true);
@@ -165,10 +199,10 @@ fn exit_reason(code: Option<i32>) -> String {
 
 impl Soloist {
     /// `exe` doit exister et une clé être enregistrée. Les erreurs arrivent par `ev`.
-    pub fn start(exe: PathBuf, volume: u8, normalise: bool, ev: UnboundedSender<SolEv>) -> Self {
+    pub fn start(exe: PathBuf, volume: u8, normalise: bool, fade_s: u8, ev: UnboundedSender<SolEv>) -> Self {
         let (tx, rx) = unbounded_channel();
         tokio::spawn(async move {
-            let (why, expired) = match live(&exe, volume, normalise, rx, &ev).await {
+            let (why, expired) = match live(&exe, volume, normalise, fade_s, rx, &ev).await {
                 Ok(()) => return, // arrêt demandé, l'enfant est tué en sortant
                 Err((_, Some(code))) => (exit_reason(Some(code)), code == EXPIRED),
                 Err((e, None)) => (e.to_string(), false),
@@ -212,12 +246,14 @@ async fn live(
     exe: &Path,
     volume: u8,
     normalise: bool,
+    fade_s: u8,
     rx: UnboundedReceiver<Value>,
     ev: &UnboundedSender<SolEv>,
 ) -> std::result::Result<(), (anyhow::Error, Option<i32>)> {
     let dir = data_dir();
     stop_leftover(&dir).await;
     let _ = std::fs::remove_file(dir.join("ws.port"));
+    write_fade(&dir.join("settings"), fade_s);
     let spawned = command(exe)
         .args(["--device-name", crate::link::DEVICE, "--integrator-name", "lueur"])
         .args(["--ws", "127.0.0.1:0", "--verbose"])
@@ -347,6 +383,15 @@ fn parse(v: &Value) -> Vec<SolEv> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_fade_setting_keeps_the_other_preferences() {
+        let old = "storage.size=512\naudio.crossfade_v2=false\naudio.crossfade_migrated_to_ps=true\na=b=c";
+        let on = with_fade(old, 6);
+        assert_eq!(on, "storage.size=512\na=b=c\naudio.crossfade_v2=true\naudio.crossfade.time_v2=6000\n");
+        assert_eq!(with_fade(&on, 6), on);
+        assert_eq!(with_fade(&on, 0), "storage.size=512\na=b=c\naudio.crossfade_v2=false\n");
+    }
 
     #[test]
     fn events_are_understood() {

@@ -189,6 +189,8 @@ pub struct Output {
     failed: AtomicBool,
     no_device: AtomicBool,
     volume: AtomicU32,
+    /// Fondu en cours, entre 0 et 1.
+    fade: AtomicU32,
     eq: Mutex<Option<[f32; BANDS]>>,
     eq_version: AtomicU32,
 }
@@ -201,6 +203,7 @@ impl Output {
             failed: AtomicBool::new(false),
             no_device: AtomicBool::new(false),
             volume: AtomicU32::new(0f32.to_bits()),
+            fade: AtomicU32::new(1f32.to_bits()),
             eq: Mutex::new(None),
             eq_version: AtomicU32::new(0),
         })
@@ -208,6 +211,14 @@ impl Output {
 
     pub fn set_volume(&self, v: f32) {
         self.volume.store((v * v).to_bits(), Relaxed);
+    }
+
+    pub fn set_fade(&self, v: f32) {
+        self.fade.store(v.to_bits(), Relaxed);
+    }
+
+    pub fn fade(&self) -> f32 {
+        f32::from_bits(self.fade.load(Relaxed))
     }
 
     pub fn set_eq(&self, gains: Option<[f32; BANDS]>) {
@@ -274,7 +285,8 @@ impl Stream {
             self.eq = Eq::new(*lock(&self.out.eq));
         }
         let paused = self.out.paused.load(Relaxed);
-        let target = if paused { 0.0 } else { f32::from_bits(self.out.volume.load(Relaxed)) };
+        let target =
+            if paused { 0.0 } else { f32::from_bits(self.out.volume.load(Relaxed)) * self.out.fade() };
 
         self.input.clear();
         // En pause on finit le fondu, puis on garde le reste pour la reprise.
