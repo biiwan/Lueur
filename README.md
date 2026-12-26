@@ -77,6 +77,8 @@ l'appli Spotify et n'ont pas d'équivalent ici. Les contrastes trop faibles sont
 |---|---|
 | Espace | lecture / pause |
 | Ctrl + → / ← | suivant / précédent |
+| Ctrl + ↑ / ↓ | volume de Lueur |
+| Touches multimédia du clavier | lecture, suivant, précédent, même fenêtre réduite |
 | Ctrl + F ou Ctrl + K | rechercher |
 | Alt + ← / →, boutons latéraux de la souris | page précédente / suivante |
 | V | style de paroles suivant |
@@ -98,7 +100,7 @@ L'exécutable est dans `target\release\lueur.exe`. Renommé `Lueur-Setup.exe`, i
 copie dans `%LOCALAPPDATA%\Programs\Lueur`, sans droits d'administrateur. Sous Linux, il faut aussi les paquets
 de développement d'ALSA et d'OpenSSL.
 
-Sur GitHub, chaque envoi lance les tests et la compilation. Un tag `v0.5.0` crée en plus la version à
+Sur GitHub, chaque envoi lance les tests et la compilation. Un tag `v0.5.1` crée en plus la version à
 télécharger.
 
     cargo test                       # tests unitaires
@@ -123,6 +125,7 @@ Le parcours Soloist se teste sans compte grâce à `tests/faux_soloist.py` (Pyth
 | `soloist.rs` | lancement et pilotage de Soloist |
 | `link.rs` | choix de « Lueur » dans l'appli Spotify du PC |
 | `art.rs`, `spicetify.rs` | pochettes et leurs couleurs ; thèmes |
+| `media.rs` | touches multimédia et panneau de volume de Windows |
 | `pulse.rs` | écoute de la sortie son pour le logo |
 | `queue.rs`, `lyrics.rs`, `discord.rs`, `config.rs` | ce que leur nom indique |
 | `lang.rs` | traductions ; un test vérifie qu'aucun texte n'est oublié |

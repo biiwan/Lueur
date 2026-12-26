@@ -1,5 +1,10 @@
 # Nouveautés
 
+## 0.5.1
+
+- Touches multimédia du clavier : lecture, suivant et précédent, même fenêtre réduite
+- Ctrl + ↑ / ↓ règle le volume
+
 ## 0.5.0
 
 - Cinq styles et six animations pour les paroles, avec taille, alignement et côté de la pochette

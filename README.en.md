@@ -27,6 +27,7 @@ not signed, so Windows may show a warning the first time.
 - Cover panel on the right, playlist sidebar that shrinks to covers only
 - Fade between songs (volume down, then up; the songs do not overlap)
 - Logo that beats to the PC's sound output; nothing is recorded or sent
+- Keyboard media keys, even in the background; Ctrl + arrows for volume and skipping
 - 10-band equaliser (built-in engine only), Discord status
 - French, English, German, Italian and Spanish
 
